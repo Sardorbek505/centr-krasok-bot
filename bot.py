@@ -30,7 +30,7 @@ from telegram.ext import (
 from telegram.error import TelegramError
 from groq import AsyncGroq
 
-from config import TELEGRAM_BOT_TOKEN, MAX_REQUESTS_PER_MINUTE, GROQ_API_KEY, ADMIN_ID, validate_config, WEBHOOK_URL, PORT
+from config import TELEGRAM_BOT_TOKEN, MAX_REQUESTS_PER_MINUTE, GROQ_API_KEY, ADMIN_ID, validate_config, WEBHOOK_URL, PORT, WEBHOOK_SECRET
 from ai_handler import ai_handler
 from database import init_db, upsert_user, increment_message, save_feedback, get_stats
 
@@ -407,6 +407,11 @@ def main() -> None:
 
     if WEBHOOK_URL:
         logger.info("Starting in WEBHOOK mode on port %d ...", PORT)
+        if not WEBHOOK_SECRET:
+            logger.warning(
+                "WEBHOOK_SECRET не задан: любой может слать поддельные апдейты на /webhook. "
+                "Задайте WEBHOOK_SECRET в переменных окружения."
+            )
         app.run_webhook(
             listen="0.0.0.0",
             port=PORT,
@@ -414,6 +419,7 @@ def main() -> None:
             webhook_url=f"{WEBHOOK_URL}/webhook",
             allowed_updates=Update.ALL_TYPES,
             drop_pending_updates=True,
+            secret_token=WEBHOOK_SECRET or None,
         )
     else:
         logger.info("Starting in POLLING mode. Press Ctrl+C to stop.")
