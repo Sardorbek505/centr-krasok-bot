@@ -28,6 +28,7 @@ from telegram.ext import (
     CallbackQueryHandler, ContextTypes, filters,
 )
 from telegram.error import TelegramError
+from telegram.helpers import escape_markdown
 from groq import AsyncGroq
 
 from config import TELEGRAM_BOT_TOKEN, MAX_REQUESTS_PER_MINUTE, GROQ_API_KEY, ADMIN_ID, validate_config, WEBHOOK_URL, PORT, WEBHOOK_SECRET
@@ -246,7 +247,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     upsert_user(user.id, user.username, user.first_name)
     increment_message(user.id, is_voice=False)
-    logger.info("Text user %d: %.80s", user.id, text)
+    # Текст сообщений клиентов в логи не пишем (персональные данные) — только длину.
+    logger.info("Text user %d: %d chars", user.id, len(text))
     await send_ai_reply(update, user.id, text)
 
 
@@ -276,9 +278,12 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             )
             return
 
-        logger.info("Whisper user %d: %s", user.id, transcribed)
-        await status_msg.edit_text(f"🗣️ _Вы сказали: {transcribed}_",
-                                   parse_mode=ParseMode.MARKDOWN)
+        logger.info("Whisper user %d: %d chars", user.id, len(transcribed))
+        # Экранируем Markdown: иначе символы * _ ` [ в речи ломают разметку.
+        await status_msg.edit_text(
+            f"🗣️ _Вы сказали: {escape_markdown(transcribed, version=1)}_",
+            parse_mode=ParseMode.MARKDOWN,
+        )
 
         upsert_user(user.id, user.username, user.first_name)
         increment_message(user.id, is_voice=True)
