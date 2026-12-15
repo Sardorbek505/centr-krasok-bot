@@ -210,7 +210,9 @@ async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Статистика — только для администратора."""
     user_id = update.effective_user.id
-    if ADMIN_ID and user_id != ADMIN_ID:
+    # Если ADMIN_TELEGRAM_ID не задан — статистику не видит никто
+    # (раньше в этом случае /stats был открыт всем).
+    if ADMIN_ID is None or user_id != ADMIN_ID:
         await update.message.reply_text("⛔ Нет доступа.")
         return
 
