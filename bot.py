@@ -58,8 +58,10 @@ def is_rate_limited(user_id: int) -> bool:
     return False
 
 # ─── Хранилище последних Q&A для фидбека ─────────────────────────────────────
-# message_id → (question, answer)
-_last_qa: dict[int, tuple[str, str]] = {}
+# (chat_id, message_id) → (question, answer). message_id уникален только внутри
+# одного чата, поэтому ключ включает chat_id — иначе оценка одного клиента могла
+# сохранить вопрос/ответ другого.
+_last_qa: dict[tuple[int, int], tuple[str, str]] = {}
 _MAX_QA_CACHE = 2000  # максимум записей (защита от утечки памяти)
 
 # ─── Клавиатуры ───────────────────────────────────────────────────────────────
@@ -152,7 +154,7 @@ async def send_ai_reply(update: Update, user_id: int, question: str) -> None:
 
     # Сохраняем Q&A под ключом сообщения с ответом (sent.message_id)
     # чтобы найти его при нажатии кнопки оценки
-    _last_qa[sent.message_id] = (question, answer)
+    _last_qa[(sent.chat_id, sent.message_id)] = (question, answer)
     if len(_last_qa) > _MAX_QA_CACHE:
         oldest = next(iter(_last_qa))
         del _last_qa[oldest]
@@ -330,10 +332,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     # ── Оценка ответа ──
     if data.startswith("fb_"):
         parts = data.split("_")           # fb_up_12345 или fb_down_12345
+        if len(parts) != 3 or parts[1] not in ("up", "down") or not parts[2].isdigit():
+            return                        # мусорный callback_data — игнорируем
         rating = parts[1]                 # 'up' | 'down'
         orig_msg_id = int(parts[2])
 
-        qa = _last_qa.get(orig_msg_id)
+        qa = _last_qa.pop((query.message.chat_id, orig_msg_id), None)
         if qa:
             save_feedback(user.id, rating, qa[0], qa[1])
 
