@@ -31,7 +31,7 @@ from telegram.error import TelegramError
 from telegram.helpers import escape_markdown
 from groq import AsyncGroq
 
-from config import TELEGRAM_BOT_TOKEN, MAX_REQUESTS_PER_MINUTE, GROQ_API_KEY, ADMIN_ID, validate_config, WEBHOOK_URL, PORT, WEBHOOK_SECRET
+from config import TELEGRAM_BOT_TOKEN, MAX_REQUESTS_PER_MINUTE, GROQ_API_KEY, ADMIN_ID, validate_config, WEBHOOK_URL, PORT, WEBHOOK_SECRET, MAX_VOICE_SECONDS
 from ai_handler import ai_handler
 from database import init_db, upsert_user, increment_message, save_feedback, get_stats
 
@@ -261,7 +261,15 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.message.reply_text(RATE_LIMIT_TEXT)
         return
 
-    logger.info("Voice user %d, %ds", user.id, update.message.voice.duration)
+    duration = update.message.voice.duration or 0
+    if duration > MAX_VOICE_SECONDS:
+        await update.message.reply_text(
+            f"🎙️ Голосовое слишком длинное (больше {MAX_VOICE_SECONDS // 60} мин). "
+            "Запишите покороче или напишите текстом."
+        )
+        return
+
+    logger.info("Voice user %d, %ds", user.id, duration)
     await update.message.chat.send_action(ChatAction.TYPING)
     status_msg = await update.message.reply_text("🎙️ Распознаю голосовое...")
 
