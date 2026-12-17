@@ -27,12 +27,19 @@ TEMPERATURE: float = 0.4
 
 # ─── Rate limiting ───────────────────────────────────────────
 MAX_REQUESTS_PER_MINUTE: int = 15
+# Максимальная длина голосового (сек): длинные записи дорого распознавать
+# и ими можно быстро исчерпать квоту Groq Whisper.
+MAX_VOICE_SECONDS: int = 300
 
 # ─── Webhook (для Render / облачного хостинга) ───────────────
 # Если WEBHOOK_URL задан — бот запускается в webhook-режиме.
 # Иначе — polling (для локального запуска).
 WEBHOOK_URL: str = os.getenv("WEBHOOK_URL", "")   # https://your-app.onrender.com
 PORT: int = int(os.getenv("PORT", "8080"))
+# Секрет вебхука: Telegram присылает его в заголовке
+# X-Telegram-Bot-Api-Secret-Token, чужие POST-запросы на /webhook отклоняются (403).
+# Только символы A-Z a-z 0-9 _ - (1–256). Сгенерировать: python -c "import secrets;print(secrets.token_urlsafe(32))"
+WEBHOOK_SECRET: str = os.getenv("WEBHOOK_SECRET", "")
 
 
 def validate_config() -> None:

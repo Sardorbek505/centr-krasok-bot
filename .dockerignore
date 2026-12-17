@@ -1,0 +1,12 @@
+# Секреты и локальный мусор не должны попадать в образ.
+.env
+.env.*
+!.env.example
+.git/
+.github/
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.db
+*.log

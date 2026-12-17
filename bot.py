@@ -28,9 +28,10 @@ from telegram.ext import (
     CallbackQueryHandler, ContextTypes, filters,
 )
 from telegram.error import TelegramError
+from telegram.helpers import escape_markdown
 from groq import AsyncGroq
 
-from config import TELEGRAM_BOT_TOKEN, MAX_REQUESTS_PER_MINUTE, GROQ_API_KEY, ADMIN_ID, validate_config, WEBHOOK_URL, PORT
+from config import TELEGRAM_BOT_TOKEN, MAX_REQUESTS_PER_MINUTE, GROQ_API_KEY, ADMIN_ID, validate_config, WEBHOOK_URL, PORT, WEBHOOK_SECRET, MAX_VOICE_SECONDS
 from ai_handler import ai_handler
 from database import init_db, upsert_user, increment_message, save_feedback, get_stats
 
@@ -57,8 +58,10 @@ def is_rate_limited(user_id: int) -> bool:
     return False
 
 # ─── Хранилище последних Q&A для фидбека ─────────────────────────────────────
-# message_id → (question, answer)
-_last_qa: dict[int, tuple[str, str]] = {}
+# (chat_id, message_id) → (question, answer). message_id уникален только внутри
+# одного чата, поэтому ключ включает chat_id — иначе оценка одного клиента могла
+# сохранить вопрос/ответ другого.
+_last_qa: dict[tuple[int, int], tuple[str, str]] = {}
 _MAX_QA_CACHE = 2000  # максимум записей (защита от утечки памяти)
 
 # ─── Клавиатуры ───────────────────────────────────────────────────────────────
@@ -151,7 +154,7 @@ async def send_ai_reply(update: Update, user_id: int, question: str) -> None:
 
     # Сохраняем Q&A под ключом сообщения с ответом (sent.message_id)
     # чтобы найти его при нажатии кнопки оценки
-    _last_qa[sent.message_id] = (question, answer)
+    _last_qa[(sent.chat_id, sent.message_id)] = (question, answer)
     if len(_last_qa) > _MAX_QA_CACHE:
         oldest = next(iter(_last_qa))
         del _last_qa[oldest]
@@ -210,7 +213,9 @@ async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Статистика — только для администратора."""
     user_id = update.effective_user.id
-    if ADMIN_ID and user_id != ADMIN_ID:
+    # Если ADMIN_TELEGRAM_ID не задан — статистику не видит никто
+    # (раньше в этом случае /stats был открыт всем).
+    if ADMIN_ID is None or user_id != ADMIN_ID:
         await update.message.reply_text("⛔ Нет доступа.")
         return
 
@@ -244,7 +249,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     upsert_user(user.id, user.username, user.first_name)
     increment_message(user.id, is_voice=False)
-    logger.info("Text user %d: %.80s", user.id, text)
+    # Текст сообщений клиентов в логи не пишем (персональные данные) — только длину.
+    logger.info("Text user %d: %d chars", user.id, len(text))
     await send_ai_reply(update, user.id, text)
 
 
@@ -255,7 +261,15 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.message.reply_text(RATE_LIMIT_TEXT)
         return
 
-    logger.info("Voice user %d, %ds", user.id, update.message.voice.duration)
+    duration = update.message.voice.duration or 0
+    if duration > MAX_VOICE_SECONDS:
+        await update.message.reply_text(
+            f"🎙️ Голосовое слишком длинное (больше {MAX_VOICE_SECONDS // 60} мин). "
+            "Запишите покороче или напишите текстом."
+        )
+        return
+
+    logger.info("Voice user %d, %ds", user.id, duration)
     await update.message.chat.send_action(ChatAction.TYPING)
     status_msg = await update.message.reply_text("🎙️ Распознаю голосовое...")
 
@@ -274,9 +288,12 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             )
             return
 
-        logger.info("Whisper user %d: %s", user.id, transcribed)
-        await status_msg.edit_text(f"🗣️ _Вы сказали: {transcribed}_",
-                                   parse_mode=ParseMode.MARKDOWN)
+        logger.info("Whisper user %d: %d chars", user.id, len(transcribed))
+        # Экранируем Markdown: иначе символы * _ ` [ в речи ломают разметку.
+        await status_msg.edit_text(
+            f"🗣️ _Вы сказали: {escape_markdown(transcribed, version=1)}_",
+            parse_mode=ParseMode.MARKDOWN,
+        )
 
         upsert_user(user.id, user.username, user.first_name)
         increment_message(user.id, is_voice=True)
@@ -323,10 +340,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     # ── Оценка ответа ──
     if data.startswith("fb_"):
         parts = data.split("_")           # fb_up_12345 или fb_down_12345
+        if len(parts) != 3 or parts[1] not in ("up", "down") or not parts[2].isdigit():
+            return                        # мусорный callback_data — игнорируем
         rating = parts[1]                 # 'up' | 'down'
         orig_msg_id = int(parts[2])
 
-        qa = _last_qa.get(orig_msg_id)
+        qa = _last_qa.pop((query.message.chat_id, orig_msg_id), None)
         if qa:
             save_feedback(user.id, rating, qa[0], qa[1])
 
@@ -407,6 +426,11 @@ def main() -> None:
 
     if WEBHOOK_URL:
         logger.info("Starting in WEBHOOK mode on port %d ...", PORT)
+        if not WEBHOOK_SECRET:
+            logger.warning(
+                "WEBHOOK_SECRET не задан: любой может слать поддельные апдейты на /webhook. "
+                "Задайте WEBHOOK_SECRET в переменных окружения."
+            )
         app.run_webhook(
             listen="0.0.0.0",
             port=PORT,
@@ -414,6 +438,7 @@ def main() -> None:
             webhook_url=f"{WEBHOOK_URL}/webhook",
             allowed_updates=Update.ALL_TYPES,
             drop_pending_updates=True,
+            secret_token=WEBHOOK_SECRET or None,
         )
     else:
         logger.info("Starting in POLLING mode. Press Ctrl+C to stop.")
